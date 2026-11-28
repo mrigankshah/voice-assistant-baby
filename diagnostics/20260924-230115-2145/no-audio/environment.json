@@ -1,6 +1,6 @@
 {
   "scenario": "no-audio",
-  "python": "/home/mriggly/Projects/voice-assistant-baby/.venv/bin/python",
+  "python": "~/Projects/voice-assistant-baby/.venv/bin/python",
   "platform": "Linux-6.18.50+rpt-rpi-2712-aarch64-with-glibc2.41",
   "versions": {
     "moonshine-voice": "0.1.5",

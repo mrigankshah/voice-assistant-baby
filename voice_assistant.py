@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import re
 import sys
+from collections import deque
 from math import isfinite
 from queue import Empty, Queue
 from threading import Thread
@@ -19,6 +20,7 @@ from assistant import (
     list_models,
 )
 from local_schedule import Schedule
+from command_router import route_command
 
 
 class ConversationWindow:
@@ -106,6 +108,7 @@ class UtteranceBuffer:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Talk to a local Ollama model through Moonshine.")
+    parser.add_argument("--model", help="Use this installed Ollama model and skip the model picker.")
     parser.add_argument(
         "--conversation-timeout",
         type=float,
@@ -122,6 +125,10 @@ def main() -> int:
         "--debug-tools", action="store_true",
         help="Print tool requests and results while chatting.",
     )
+    parser.add_argument(
+        "--think", action="store_true",
+        help="Enable thinking for models that support it (off by default).",
+    )
     args = parser.parse_args()
     if not isfinite(args.pause_seconds) or args.pause_seconds < 0:
         parser.error("--pause-seconds must be a finite number that is zero or greater")
@@ -129,7 +136,13 @@ def main() -> int:
         parser.error("--conversation-timeout must be a finite number greater than zero")
 
     try:
-        model = choose_model(list_models())
+        models = list_models()
+        if args.model is None:
+            model = choose_model(models)
+        elif args.model in models:
+            model = args.model
+        else:
+            raise OllamaError(f"Model {args.model!r} is not installed. Check `ollama list`.")
     except (OllamaError, EOFError, KeyboardInterrupt) as exc:
         if isinstance(exc, OllamaError):
             print(f"Error: {exc}", file=sys.stderr)
@@ -173,6 +186,9 @@ def main() -> int:
     turn_number = 0
     active_turn: int | None = None
     active_cancellation: ChatCancellation | None = None
+    active_chat = False
+    pending_utterances: deque[str] = deque()
+    requires_wake = False
     reply_started = False
 
     def run_reply(
@@ -180,6 +196,7 @@ def main() -> int:
         prompt: str,
         prior_history: list[dict[str, str]],
         cancellation: ChatCancellation,
+        route: dict,
     ) -> None:
         def on_chunk(chunk: str) -> None:
             cancellation.check()
@@ -193,7 +210,10 @@ def main() -> int:
             _, updated_history = answer_with_history(
                 model, prompt, prior_history, on_chunk=on_chunk,
                 on_tool_debug=on_tool_debug if args.debug_tools else None,
+                on_route=on_tool_debug,
                 cancellation=cancellation,
+                think=args.think,
+                route=route,
             )
         except ChatInterrupted:
             return
@@ -205,14 +225,15 @@ def main() -> int:
     print(f"Loading Moonshine. Chat model: {model}")
     with mic:
         mic.load()
+        mic.start()
         print(
             'Say "Hey Baby" to start, followed by your question. '
             f"Follow-ups stay active for {args.conversation_timeout:g} seconds after each reply.\n"
             f"Pause for {args.pause_seconds:g} seconds when done speaking. "
-            'Speak again to interrupt a reply; say "go to sleep" to end the conversation. '
+            'Say "Hey Baby" again to interrupt chat. Commands finish before the next request. '
+            'Say "go to sleep" to end the conversation. '
             "Press Ctrl+C to stop."
         )
-        mic.start()
         try:
             while True:
                 if monotonic() >= next_schedule_poll:
@@ -226,26 +247,52 @@ def main() -> int:
                     pass
                 else:
                     if kind == "started":
-                        if conversation.speech_started(at):
+                        if not utterance.speaking and not utterance.parts:
+                            requires_wake = active_turn is not None
+                        if active_turn is None and not requires_wake and conversation.speech_started(at):
                             print('\n[Waiting for "Hey Baby".]')
                         utterance.started()
-                        if conversation.awake and active_cancellation is not None:
-                            active_cancellation.cancel()
-                            active_cancellation = None
-                            active_turn = None
-                            print("\n[Interrupted. Listening for your new question.]")
                     else:
+                        if not utterance.speaking and not utterance.parts:
+                            requires_wake = active_turn is not None
+                        if (requires_wake and utterance.parts and conversation.wake_prefix.match(text)
+                                and not conversation.wake_prefix.match(utterance.parts[0])):
+                            utterance.take()
                         utterance.finished(text, at)
-                        if not utterance.parts:
+                        if not utterance.parts and active_turn is None and not requires_wake:
                             conversation.wait_for_followup(at)
                     continue
 
                 if conversation.expire(monotonic()):
                     print('\n[Waiting for "Hey Baby".]')
 
-                if active_turn is None and utterance.ready(monotonic()):
+                text = None
+                if active_turn is None and pending_utterances:
+                    text = pending_utterances.popleft()
+                elif utterance.ready(monotonic()):
+                    text = utterance.take()
+                    if requires_wake or active_turn is not None:
+                        wake = conversation.wake_prefix.match(text)
+                        if wake is None:
+                            continue
+                        stop = re.fullmatch(r"(?:please\s+)?stop[.!?\s]*", text[wake.end():], re.IGNORECASE)
+                        if active_turn is not None and not active_chat:
+                            if not stop:
+                                pending_utterances.append(text)
+                                print("\n[Request queued. Finishing the current command.]")
+                            continue
+                        if active_cancellation is not None:
+                            active_cancellation.cancel()
+                            active_cancellation = None
+                            active_turn = None
+                            print("\n[Chat interrupted.]")
+                        if stop:
+                            conversation.wait_for_followup(monotonic())
+                            continue
+
+                if text is not None:
                     was_awake = conversation.awake
-                    prompt = conversation.accept(utterance.take(), monotonic())
+                    prompt = conversation.accept(text, monotonic())
                     if prompt is None:
                         if was_awake and not conversation.awake:
                             history.clear()
@@ -258,9 +305,11 @@ def main() -> int:
                     turn_number += 1
                     active_turn = turn_number
                     active_cancellation = ChatCancellation()
+                    route = route_command(prompt, getattr(history, "active_task", None))
+                    active_chat = route["intent"] == "chat"
                     Thread(
                         target=run_reply,
-                        args=(active_turn, prompt, history, active_cancellation),
+                        args=(active_turn, prompt, history, active_cancellation, route),
                         daemon=True,
                     ).start()
                     continue

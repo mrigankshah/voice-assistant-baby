@@ -118,13 +118,89 @@ To cancel a timer or alarm, digits and spoken numbers both work: **"Cancel alarm
 
 Moonshine still listens and transcribes locally while waiting, but ordinary conversation is ignored and is not sent to Ollama. The assistant disables returned audio data from Moonshine's transcripts because it only needs the recognized words; this avoids the slowdown measured in the Pi diagnostics. During an active conversation, nearby speech is treated as directed at the assistant; this does not identify individual speakers.
 
-The assistant waits for 1.5 seconds of extra quiet after Moonshine finishes a speech segment before responding. If you resume speaking during that wait, it combines the segments into one question. The program then prints the transcript, routes explicit commands, and streams ordinary chat replies. If the reply is going in the wrong direction, start speaking again: the current answer stops, and your new question replaces it. The interrupted answer is not kept in conversation history. Press Ctrl+C to stop. Moonshine architecture 4 is Small Streaming; this mode uses the same architecture. Replies are currently printed rather than spoken.
+The assistant waits for 1.5 seconds of extra quiet after Moonshine finishes a speech segment before responding. If you resume speaking during that wait, it combines the segments into one question. The program then prints the transcript, routes explicit commands, and streams ordinary chat replies. Say **“Hey Baby”** again to interrupt chat and ask a different question, or say **“Hey Baby, stop”** to end the current reply. The interrupted answer is not kept in conversation history. Device commands finish and report their result. A new request that starts with “Hey Baby” waits for the command to finish. Press Ctrl+C to stop. Moonshine architecture 4 is Small Streaming; this mode uses the same architecture. Replies are currently printed rather than spoken.
 
 To change the follow-up window, run `./.venv/bin/python voice_assistant.py --conversation-timeout 5` (seconds). This is separate from the short pause within a question.
 
 To wait longer after a pause, run `./.venv/bin/python voice_assistant.py --pause-seconds 2.5` from the repo on the Pi. Use a smaller value if it feels too slow.
 
 If you set up automatic activation, `python voice_assistant.py` works too.
+
+## Start Baby at boot
+
+For headless startup, configure automatic login or enable lingering for the
+user running Baby. Create a local `systemd/voice-assistant-baby.service` using
+the example below. Adjust the project path and model tag for your installation.
+
+```ini
+[Unit]
+Description=Voice Assistant Baby microphone listener
+Wants=pipewire.socket wireplumber.service
+After=pipewire.socket wireplumber.service
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+WorkingDirectory=%h/Projects/voice-assistant-baby
+ExecStart=%h/Projects/voice-assistant-baby/.venv/bin/python -u voice_assistant.py --model lfm3:1.7b
+Restart=on-failure
+RestartSec=5s
+KillSignal=SIGINT
+
+[Install]
+WantedBy=default.target
+```
+
+Enable it from the project directory:
+
+```bash
+systemctl --user enable --now "$PWD/systemd/voice-assistant-baby.service"
+```
+
+Watch Baby's terminal output with `journalctl _SYSTEMD_USER_UNIT=voice-assistant-baby.service -f`.
+To run Baby manually, stop the service first with
+`systemctl --user stop voice-assistant-baby` so only one process uses the mic.
+
+## Control the living-room lights
+
+Install the optional BLE dependency on the Pi with `./.venv/bin/python -m pip install -r requirements-lights.txt`.
+Put your MELK-OA21 Bluetooth address in `living_room_light_address.txt` in the
+project directory. The assistant connects on the first light command and keeps
+the connection open until it drops or the assistant exits. If it can't connect,
+disconnect from the light in the phone app and try again.
+
+Try these in typed chat or say them after “Hey Baby”:
+
+- “Turn on the light” or “Switch on the light.”
+- “Switch the lights off.”
+- “Set the lights to thirty percent.”
+- “Set the lights to warm white.”
+- “Play the Sunrise scene.”
+- “Reconnect to the light.”
+
+Solid colors replace the current effect. The light runs Sunrise on its own after
+receiving the command. Reconnect checks the existing connection or opens a new
+one if needed, then reports whether Baby found the light's controls.
+
+Baby prints a `[route]` line for each routed request. Run
+`./.venv/bin/python voice_assistant.py --debug-tools` to also see Bluetooth
+connection attempts, packet bytes, and the write result. The
+OA21 typically uses writes without a device acknowledgment.
+
+## Control music on the WiiM
+
+Put the Amp's local IPv4 address in `wiim_amp_address.txt` in the project
+directory. With the Pi and Amp on the same local network, say “Hey Baby, pause the music,” then
+“Hey Baby, resume the music” or “Hey Baby, play music.” Play resumes existing
+playback. Baby checks the Amp's reported state before confirming the action.
+
+- “Skip to the next track,” “play the next song,” and “next song” send one skip.
+- “Turn up the volume” and “increase the volume” add 10 percentage points.
+  “Turn down the volume” and “decrease the volume” subtract 10 points.
+- “Increase the volume to 50 percent” sets an absolute volume. “Decrease the
+  volume by 20 percent” subtracts 20 percentage points from the current level.
+- “Switch input method to Wi-Fi,” “switch input method to Bluetooth,” and
+  “switch input method to Line In” select an audio input on the Amp.
 
 ## Diagnose microphone slowdowns on the Pi
 

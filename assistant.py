@@ -200,6 +200,7 @@ def _stream_chat(
     tools: list[dict] | None = None,
     format_schema: dict | None = None,
     options: dict | None = None,
+    think: bool | None = None,
 ) -> dict:
     if cancellation is not None:
         cancellation.check()
@@ -215,6 +216,8 @@ def _stream_chat(
         payload["format"] = format_schema
     if options is not None:
         payload["options"] = options
+    if think is not None:
+        payload["think"] = think
     body = json.dumps(payload)
     parts: list[str] = []
     thoughts: list[str] = []
@@ -297,10 +300,11 @@ def chat(
     on_chunk: Callable[[str], None] | None = None,
     cancellation: ChatCancellation | None = None,
     base_url: str = OLLAMA_URL,
+    think: bool | None = None,
 ) -> str:
     """Stream a plain text chat response without tools."""
     reply = _stream_chat(
-        model, messages, on_chunk=on_chunk, cancellation=cancellation, base_url=base_url
+        model, messages, on_chunk=on_chunk, cancellation=cancellation, base_url=base_url, think=think
     )["content"].strip()
     if not reply:
         raise OllamaError("Ollama returned no text. This model may not support chat.")
@@ -642,15 +646,19 @@ def answer_with_history(
     *,
     on_chunk: Callable[[str], None] | None = None,
     on_tool_debug: Callable[[str], None] | None = None,
+    on_route: Callable[[str], None] | None = None,
     cancellation: ChatCancellation | None = None,
     base_url: str = OLLAMA_URL,
+    think: bool | None = None,
+    route: dict | None = None,
 ) -> tuple[str, list[dict[str, str]]]:
     """Use a structured request interpreter followed by Python workflows."""
     from structured_assistant import answer_structured
 
     return answer_structured(
         model, prompt, history, on_chunk=on_chunk,
-        on_tool_debug=on_tool_debug, cancellation=cancellation, base_url=base_url,
+        on_tool_debug=on_tool_debug, on_route=on_route,
+        cancellation=cancellation, base_url=base_url, think=think, route=route,
     )
 
 
@@ -737,6 +745,7 @@ def main() -> int:
                 _, history = answer_with_history(
                     model, prompt, history, on_chunk=show_chunk,
                     on_tool_debug=show_tool_debug if args.debug_tools else None,
+                    on_route=show_tool_debug,
                 )
             except OllamaError as exc:
                 print(f"\nError: {exc}", file=sys.stderr)

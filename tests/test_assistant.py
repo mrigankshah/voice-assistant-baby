@@ -6,6 +6,7 @@ import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest.mock import patch
 
+import assistant
 from assistant import ChatCancellation, ChatInterrupted, _relative_day_from_prompt, _simple_setting_command, _tool_result, _weather_location_from_prompt, _yearless_day_from_prompt, _answer_with_history_legacy as answer_with_history, chat, choose_model, list_models
 
 
@@ -124,6 +125,15 @@ class AssistantTests(unittest.TestCase):
         selected = choose_model(["alpha:latest", "zeta:latest"], read=lambda _: next(answers), write=output.append)
         self.assertEqual(selected, "zeta:latest")
         self.assertEqual(output.count("Enter a number from 1 to 2."), 2)
+
+    def test_chat_turn_can_disable_thinking(self):
+        reply, _ = assistant.answer_with_history(
+            "alpha:latest", "Hello", [], base_url=self.base_url, think=False,
+        )
+        path, payload = FakeOllamaHandler.requests[-1]
+        self.assertEqual(reply, "Hello from Ollama")
+        self.assertEqual(path, "/api/chat")
+        self.assertIs(payload["think"], False)
 
     def test_stream_stops_after_interruption(self):
         cancellation = ChatCancellation()

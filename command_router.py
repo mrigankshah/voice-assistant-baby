@@ -3,6 +3,8 @@
 import re
 
 import assistant as core
+from living_room_lights import route_lights
+from wiim_music import route_music
 
 
 def route_command(prompt: str, active_task: dict | None = None) -> dict:
@@ -23,6 +25,13 @@ def route_command(prompt: str, active_task: dict | None = None) -> dict:
             return {"intent": "chat"}
     if re.search(r"\b(?:just tell me whether you can|are you able to|tell me a story|tell me a joke)\b", lower):
         return {"intent": "chat"}
+
+    light_plan = route_lights(lower)
+    if light_plan is not None:
+        return light_plan
+    music_plan = route_music(lower)
+    if music_plan is not None:
+        return music_plan
 
     if pending:
         from schedule_commands import identifier, timer_seconds

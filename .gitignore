@@ -9,3 +9,6 @@ diagnostics/
 eval-results/
 assistant_settings.json
 assistant_schedule.sqlite3*
+living_room_light_address.txt
+wiim_amp_address.txt
+/systemd/voice-assistant-baby.service

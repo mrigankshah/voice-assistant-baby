@@ -13,13 +13,15 @@ from settings import SettingsError
 from weather import WeatherError
 from local_schedule import Schedule
 from schedule_commands import handle_alarm, handle_timer
+from living_room_lights import LightError, control_lights
+from wiim_music import WiiMError, control_music
 
 
 CHAT_INSTRUCTIONS = (
     "You are Baby, a helpful conversational assistant on a Raspberry Pi. "
     "Answer ordinary questions and creative requests directly in natural language. "
     "You can explain, tell stories, and tell jokes. Be concise enough for voice. "
-    "The application handles live weather, the clock, saved preferences, timers, and alarms separately. "
+    "The application handles live weather, the clock, saved preferences, timers, alarms, living-room lights, and WiiM playback separately. "
     "Do not invent live conditions, claim an action happened, or claim to have used a tool."
 )
 
@@ -171,16 +173,21 @@ def answer_structured(
     model: str, prompt: str, history: list[dict[str, str]], *,
     on_chunk: Callable[[str], None] | None = None,
     on_tool_debug: Callable[[str], None] | None = None,
+    on_route: Callable[[str], None] | None = None,
     cancellation: core.ChatCancellation | None = None,
     base_url: str = core.OLLAMA_URL,
+    think: bool | None = None,
+    route: dict | None = None,
 ) -> tuple[str, ConversationHistory]:
     _check(cancellation)
     active_task = getattr(history, "active_task", None)
-    plan = interpret_request(model, prompt, active_task, cancellation=cancellation,
-                             base_url=base_url, on_tool_debug=on_tool_debug)
+    plan = route if route is not None else interpret_request(
+        model, prompt, active_task, cancellation=cancellation, base_url=base_url,
+    )
     _check(cancellation)
     intent = plan["intent"]
-    _debug(on_tool_debug, f"[route] {json.dumps(plan, ensure_ascii=False)}")
+    _debug(on_route if on_route is not None else on_tool_debug,
+           f"[route] {json.dumps(plan, ensure_ascii=False)}")
 
     if intent == "chat":
         messages = [
@@ -188,7 +195,9 @@ def answer_structured(
             *list(history),
             {"role": "user", "content": prompt},
         ]
-        reply = core.chat(model, messages, on_chunk=on_chunk, cancellation=cancellation, base_url=base_url)
+        reply = core.chat(
+            model, messages, on_chunk=on_chunk, cancellation=cancellation, base_url=base_url, think=think,
+        )
         _check(cancellation)
         return _finish(history, prompt, reply, None)
 
@@ -197,7 +206,25 @@ def answer_structured(
         return _finish(history, prompt, _say(reply, on_chunk), None)
 
     if intent == "unsupported_action":
-        reply = "I can't do that yet. I can check weather, tell the time, manage settings, timers, and alarms."
+        reply = "I can't do that yet. I can check weather, tell the time, manage settings, timers, and alarms, control the living-room lights, and control WiiM playback and volume."
+        return _finish(history, prompt, _say(reply, on_chunk), None)
+
+    if intent == "lights":
+        try:
+            reply = control_lights(plan, lambda: _check(cancellation), on_debug=on_tool_debug)
+        except LightError as exc:
+            reply = str(exc)
+        _check(cancellation)
+        _debug(on_tool_debug, f"[tool] lights: {reply}")
+        return _finish(history, prompt, _say(reply, on_chunk), None)
+
+    if intent == "music":
+        try:
+            reply = control_music(plan, lambda: _check(cancellation), on_debug=on_tool_debug)
+        except WiiMError as exc:
+            reply = str(exc)
+        _check(cancellation)
+        _debug(on_tool_debug, f"[tool] music: {reply}")
         return _finish(history, prompt, _say(reply, on_chunk), None)
 
     if intent in {"timer", "alarm"}:
