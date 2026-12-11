@@ -293,88 +293,23 @@ test. It does not change the installed package. Buffer clearing, stream rotation
 and a wake detector are deliberately not part of this comparison: restarting
 sessions would obscure the accumulation we are trying to measure.
 
-## Evaluate the current router
+## Benchmark action interpretation
 
-The live router uses explicit command patterns. It does not call a model to
-classify requests. Short weather follow-ups and pending timer/alarm answers keep
-their task context; unrelated questions go to ordinary conversation. Commands
-without enough information ask for a specific missing field. Patterns will not
-cover every phrasing, so use the command examples above as a starting point.
-
-To test this actual routing path on the Pi without executing workflows, run:
+The text-only benchmark compares the current assistant's router and real Ollama
+chat fallback with an experimental JSON interpreter. Both use the same cases.
+The runner records actions before sending them to devices, services, or storage.
 
 ```bash
-python3 evaluate_routing.py --repeat 3
+python3 -m venv .venv-bench
+.venv-bench/bin/python -m pip install -r requirements-bench.txt
+.venv-bench/bin/python -m action_bench validate-data
+.venv-bench/bin/python -m action_bench run --model lfm3:1.7b --repeat 1
 ```
 
-No installed model or Ollama service is needed. It saves `report.md`, `results.jsonl`, and
-`metadata.json` in a new `eval-results/routing-*` directory. The older test cases
-include requests without explicit command words, so failures there can be the
-expected result of the new command vocabulary. Grade real spoken commands too.
-
-## Evaluate real model tool decisions (previous architecture)
-
-Run this on the Pi with Ollama running. Stop the voice assistant first so its
-audio and model work do not distort the timing. This needs only standard Python;
-it uses the real installed LLM but never executes tools or changes preferences.
-
-Start with a five-case check and select your LFM model from the numbered list:
-
-```bash
-python3 evaluate_tools.py --limit 5
-```
-
-Then run all 32 starter cases three times to measure inconsistent decisions:
-
-```bash
-python3 evaluate_tools.py --repeat 3
-```
-
-Each case is an independent conversation; follow-up cases include a fixed
-conversation history. The fixture date is September 25, 2026, the default city
-is Boston (Chicago in one case), and the temperature unit is Celsius. Your own
-saved settings are not used. Cases cover weather, clock requests, preferences,
-follow-ups, negations, hypothetical requests, and ordinary chat.
-
-The terminal prints the output folder. Read its `report.md` for failures and
-timings, `results.jsonl` for full model replies, and `metadata.json` for model
-parameters, templates, test prompts, and Ollama version. Results under
-`eval-results/` are excluded from Git. Ctrl+C preserves completed cases and a
-partial report. Run duration depends on model speed; this is not a fixed-duration
-test. Each request has a 300-second timeout.
-
-To compare models you have already installed, use their exact names from
-`ollama list`, repeating `--model` for each model:
-
-```bash
-python3 evaluate_tools.py --model "FIRST-MODEL-NAME" --model "SECOND-MODEL-NAME" --repeat 3
-```
-
-Start with installed sampling defaults. Later, make a separate controlled run
-with `--temperature 0.1`. Thinking is also left at the model default; use
-`--think off` only if the model supports it. The default generation cap is 512
-tokens per case. `token_limit` indicates a truncated response, not a reliable
-tool decision; increase `--num-predict` or use a supported non-thinking mode.
-
-This is a **baseline of the former direct tool-calling design**. The application
-now uses explicit Python command routing; this evaluator
-still sends the former tool list and prompt so the old results remain comparable.
-It does not measure the new interpreter or execute a complete tool loop, grade answer
-text, or test speech recognition. A no-tool pass only means the model didn't call
-a tool, so inspect the reply for invented facts. A weather decision may omit the
-city or explicitly provide the configured default; an unrelated invented city
-fails. Timings include loading and thinking and measure the complete first
-response, not time to the first streamed token. The raw results include Ollama's
-separate timing fields. Compare accuracy as well as speed.
-
-Add your real failure transcripts to `tool_eval_cases.json` (or a separate file
-passed with `--cases`). Each case has an `id`, `prompt`, optional `history`, and
-`expected` list of calls with `name` and `arguments`. An empty list means no tool
-should be called. Expected argument matching is strict except for whitespace,
-capitalization, and default weather city/day values; inspect failures for valid
-alternative phrasing before treating the score as definitive. Once the baseline
-is collected, use these same cases to evaluate a structured request interpreter
-before enabling it in the voice assistant.
+Use the exact installed name from `ollama list`. The benchmark writes per-case
+decisions and wall-clock timings alongside a report in `eval-results/action-*`.
+See [the benchmark methodology](action_bench/README.md) for options and how to
+interpret the results.
 
 ## Develop on Windows
 

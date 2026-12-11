@@ -4,7 +4,7 @@ from unittest.mock import AsyncMock, Mock, patch
 
 from assistant import answer_with_history
 from command_router import route_command
-from living_room_lights import _packet_and_reply, LightConnection, LightError, SERVICE_UUID, WRITE_UUID
+from living_room_lights import _packet_and_reply, DISCOVERY_TIMEOUT, LightConnection, LightError, SERVICE_UUID, WRITE_UUID
 
 
 class LightCommandTests(unittest.TestCase):
@@ -68,6 +68,41 @@ class LightCommandTests(unittest.TestCase):
 
 
 class BluetoothWriteTests(unittest.IsolatedAsyncioTestCase):
+    async def test_failed_discovery_reports_stage_without_attempting_a_connection(self):
+        address = "00:11:22:33:44:55"
+        for error, message, detail in (
+            (None, "couldn't find", "saved address not found"),
+            (OSError("adapter unavailable"), "scanning failed", "adapter unavailable"),
+        ):
+            with self.subTest(error=error):
+                scanner = AsyncMock(return_value=None, side_effect=error)
+                fake_bleak = SimpleNamespace(
+                    BleakClient=Mock(), BleakScanner=SimpleNamespace(find_device_by_address=scanner),
+                )
+                modules = {"bleak": fake_bleak, "bleak.exc": SimpleNamespace(BleakError=RuntimeError)}
+                trace = []
+                with patch.dict("sys.modules", modules), self.assertRaisesRegex(LightError, message):
+                    await LightConnection().send(address, None, Mock(), on_debug=trace.append)
+                self.assertEqual(scanner.await_count, 2)
+                scanner.assert_awaited_with(address, timeout=DISCOVERY_TIMEOUT)
+                fake_bleak.BleakClient.assert_not_called()
+                self.assertTrue(any("failed during discovery" in line and detail in line for line in trace))
+
+    async def test_connection_timeout_reports_that_discovery_succeeded(self):
+        device = object()
+        client = Mock(connect=AsyncMock(side_effect=TimeoutError()), disconnect=AsyncMock())
+        fake_bleak = SimpleNamespace(
+            BleakClient=Mock(return_value=client),
+            BleakScanner=SimpleNamespace(find_device_by_address=AsyncMock(return_value=device)),
+        )
+        modules = {"bleak": fake_bleak, "bleak.exc": SimpleNamespace(BleakError=RuntimeError)}
+        connection = LightConnection()
+        with patch.dict("sys.modules", modules), self.assertRaisesRegex(LightError, "I found.*connection timed out"):
+            await connection.send("00:11:22:33:44:55", None, Mock())
+        fake_bleak.BleakClient.assert_called_with(device)
+        self.assertEqual(client.disconnect.await_count, 2)
+        self.assertIsNone(connection.client)
+
     async def test_writes_only_to_oa21_characteristic_without_response_when_supported(self):
         client = Mock()
         writer = client.services.get_service.return_value.get_characteristic.return_value
@@ -77,7 +112,12 @@ class BluetoothWriteTests(unittest.IsolatedAsyncioTestCase):
         client.is_connected = True
         client.write_gatt_char = AsyncMock()
         failed_client = Mock(connect=AsyncMock(side_effect=TimeoutError()), disconnect=AsyncMock())
-        fake_bleak = SimpleNamespace(BleakClient=Mock(side_effect=[failed_client, client]))
+        device = object()
+        scanner = AsyncMock(return_value=device)
+        fake_bleak = SimpleNamespace(
+            BleakClient=Mock(side_effect=[failed_client, client]),
+            BleakScanner=SimpleNamespace(find_device_by_address=scanner),
+        )
         modules = {"bleak": fake_bleak, "bleak.exc": SimpleNamespace(BleakError=RuntimeError)}
         connection = LightConnection()
         trace = []
@@ -91,6 +131,8 @@ class BluetoothWriteTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("[lights] Write request to FFF3 (without response): 70 61 63 6B 65 74", trace)
         self.assertIn("[lights] Result: Bluetooth accepted the write for sending. This mode has no device acknowledgment.", trace)
         self.assertIn("[lights] Reusing the Bluetooth connection to FFF3.", trace)
+        self.assertEqual(scanner.await_count, 2)
+        fake_bleak.BleakClient.assert_called_with(device)
         client.connect.assert_awaited_once()
         client.disconnect.assert_not_awaited()
 

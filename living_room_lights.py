@@ -12,6 +12,16 @@ from schedule_commands import number
 ADDRESS_PATH = Path(__file__).with_name("living_room_light_address.txt")
 SERVICE_UUID = "0000fff0-0000-1000-8000-00805f9b34fb"
 WRITE_UUID = "0000fff3-0000-1000-8000-00805f9b34fb"
+DISCOVERY_TIMEOUT = 10
+DISCOVERY_CLEANUP_GRACE = 1
+CONNECTION_TIMEOUT = 22
+DISCONNECT_TIMEOUT = 2
+WRITE_TIMEOUT = 5
+CONNECTION_ATTEMPTS = 2
+COMMAND_TIMEOUT = (
+    CONNECTION_ATTEMPTS * (DISCOVERY_TIMEOUT + DISCOVERY_CLEANUP_GRACE + CONNECTION_TIMEOUT + DISCONNECT_TIMEOUT)
+    + DISCONNECT_TIMEOUT + WRITE_TIMEOUT + 3
+)
 LIGHTS = r"(?:the )?(?:living room )?lights?"
 COLORS = {
     "red": "ff0000", "green": "00ff00", "blue": "0000ff", "white": "ffffff",
@@ -91,7 +101,7 @@ class LightConnection:
         client = self.client
         self.client = self.writer = self.address = None
         if client is not None:
-            async with asyncio.timeout(2):
+            async with asyncio.timeout(DISCONNECT_TIMEOUT):
                 await client.disconnect()
 
     async def send(self, address, packet: bytes | None, check_cancelled, *, on_debug=None):
@@ -100,7 +110,7 @@ class LightConnection:
                 on_debug(f"[lights] {message}")
 
         try:
-            from bleak import BleakClient
+            from bleak import BleakClient, BleakScanner
             from bleak.exc import BleakError
         except ImportError as exc:
             raise LightError("Install the Bluetooth light dependency first.") from exc
@@ -116,27 +126,46 @@ class LightConnection:
         if self.client is not None:
             trace("Reusing the Bluetooth connection to FFF3.")
         else:
-            for attempt in range(1, 3):
+            for attempt in range(1, CONNECTION_ATTEMPTS + 1):
                 check_cancelled()
-                trace(f"Connecting to {address} (attempt {attempt}/2).")
-                self.client = BleakClient(address, timeout=5)
+                attempt_label = f"{attempt}/{CONNECTION_ATTEMPTS}"
+                trace(f"Discovering {address} (attempt {attempt_label}, up to {DISCOVERY_TIMEOUT}s).")
                 try:
-                    async with asyncio.timeout(7):
+                    async with asyncio.timeout(DISCOVERY_TIMEOUT + DISCOVERY_CLEANUP_GRACE):
+                        device = await BleakScanner.find_device_by_address(address, timeout=DISCOVERY_TIMEOUT)
+                except bluetooth_errors as exc:
+                    trace(f"Attempt {attempt_label} failed during discovery: {exc!r}")
+                    if attempt == CONNECTION_ATTEMPTS:
+                        raise LightError("Bluetooth scanning failed while looking for the living-room lights.") from exc
+                    continue
+                if device is None:
+                    trace(f"Attempt {attempt_label} failed during discovery: saved address not found.")
+                    if attempt == CONNECTION_ATTEMPTS:
+                        raise LightError("I couldn't find the living-room lights at their saved Bluetooth address.")
+                    continue
+
+                check_cancelled()
+                trace(f"Discovered the light. Connecting (attempt {attempt_label}, up to {CONNECTION_TIMEOUT}s).")
+                try:
+                    self.client = BleakClient(device)
+                    async with asyncio.timeout(CONNECTION_TIMEOUT):
                         await self.client.connect()
                         service = self.client.services.get_service(SERVICE_UUID)
                         writer = service.get_characteristic(WRITE_UUID) if service else None
                         if writer is None or not {"write", "write-without-response"}.intersection(writer.properties):
                             raise LightError("The device does not expose the expected OA21 light controls.")
                 except connection_errors as exc:
-                    trace(f"Attempt {attempt}/2 failed during connect: {exc!r}")
+                    trace(f"Attempt {attempt_label} failed during connect: {exc!r}")
                     try:
                         await self.disconnect()
                     except bluetooth_errors as disconnect_error:
                         trace(f"Failed to close the connection: {disconnect_error!r}")
                     if isinstance(exc, LightError):
                         raise
-                    if attempt == 2:
-                        raise LightError("Couldn't connect to the living-room lights over Bluetooth after two attempts. Check that they have power and disconnect the phone app if it's connected.") from exc
+                    if attempt == CONNECTION_ATTEMPTS:
+                        if isinstance(exc, TimeoutError):
+                            raise LightError("I found the living-room lights, but the Bluetooth connection timed out.") from exc
+                        raise LightError("I found the living-room lights, but couldn't connect over Bluetooth.") from exc
                     await asyncio.sleep(0.35)
                 else:
                     self.writer = writer
@@ -153,7 +182,7 @@ class LightConnection:
         mode = "with response" if with_response else "without response"
         trace(f"Write request to FFF3 ({mode}): {packet.hex(' ').upper()}")
         try:
-            async with asyncio.timeout(5):
+            async with asyncio.timeout(WRITE_TIMEOUT):
                 await self.client.write_gatt_char(self.writer, packet, response=with_response)
         except bluetooth_errors as exc:
             trace(f"Write failed: {exc!r}")
@@ -209,7 +238,7 @@ def control_lights(plan, check_cancelled, *, on_debug=None):
             _connection.send(address, packet, check_cancelled, on_debug=on_debug), _loop,
         )
         try:
-            future.result(timeout=25)
+            future.result(timeout=COMMAND_TIMEOUT)
         except TimeoutError as exc:
             future.cancel()
             raise LightError("The Bluetooth command timed out. Check the light before trying again.") from exc
